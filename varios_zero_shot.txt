@@ -1,0 +1,443 @@
+Sim — em muitos cenários, dividir um prompt grande em múltiplos prompts *zero-shot especializados* tende a ser mais eficiente e mais confiável do que um único prompt monolítico como o do seu `prompt_v8.json`.
+
+No caso específico do seu pipeline de extração geográfica, o ganho pode ser significativo.
+
+## Onde o prompt atual começa a “pesar”
+
+Seu prompt v8 já está muito bem refinado, mas ele apresenta alguns sintomas típicos de “prompt monolítico”:
+
+* Muitas regras globais simultâneas
+* Muitas taxonomias fechadas
+* Muitas exceções
+* Múltiplas tarefas cognitivas ao mesmo tempo:
+
+  * classificação
+  * extração
+  * normalização
+  * tradução
+  * padronização
+  * resumo
+  * controle de coerência
+  * anti-alucinação
+  * validação cruzada
+
+Isso aumenta:
+
+* consumo de contexto
+* carga de atenção do modelo
+* chance de drift
+* chance de truncamento
+* inconsistência entre campos
+* custo/token
+* latência
+
+Especialmente em modelos tipo Qwen Qwen 27B quantizado FP8.
+
+---
+
+# O que normalmente funciona melhor
+
+## Estratégia ideal: pipeline multi-stage
+
+Em vez de:
+
+```text
+1 prompt gigante -> JSON completo
+```
+
+Fazer:
+
+```text
+1. Classificação
+2. Extração estrutural
+3. Extração espacial
+4. Extração temporal
+5. Extração metodológica
+6. Palavras-chave
+7. Resumo
+8. Validação final
+```
+
+Cada etapa com um prompt pequeno e extremamente focado.
+
+---
+
+# Por que isso melhora
+
+## 1. Menor interferência entre tarefas
+
+Hoje o modelo precisa pensar simultaneamente:
+
+* escala espacial
+* temporalidade
+* metodologia
+* feminismo
+* coerência numérica
+* resumo
+* keywords
+
+Isso compete por atenção.
+
+Separando:
+
+```text
+PROMPT A = espacialidade
+PROMPT B = temporalidade
+PROMPT C = metodologia
+```
+
+o modelo dedica toda a janela de atenção àquele problema.
+
+---
+
+# 2. Reduz alucinação
+
+Seu prompt já tenta controlar isso.
+
+Mas modelos alucinam mais quando:
+
+* há muitas instruções
+* muitos campos
+* muitas dependências cruzadas
+
+Prompt especializado reduz inferência implícita.
+
+---
+
+# 3. Melhor recuperação semântica
+
+Exemplo:
+
+## Prompt específico temporal
+
+Você pode fazer:
+
+```text
+Extraia SOMENTE o recorte temporal.
+Se existir qualquer data, NÃO use SEM RECORTE.
+```
+
+Isso melhora muito a precisão.
+
+---
+
+# 4. Melhor controle de pós-processamento
+
+Você pode:
+
+* reexecutar apenas um estágio ruim
+* corrigir apenas temporalidade
+* rodar fallback
+* usar modelos diferentes por tarefa
+
+Exemplo:
+
+| Tarefa        | Modelo             |
+| ------------- | ------------------ |
+| classificação | 7B                 |
+| keywords      | embedding/reranker |
+| resumo        | 27B                |
+| normalização  | regex/python       |
+
+---
+
+# 5. Economia de tokens
+
+Seu prompt v8 é enorme.
+
+Grande parte das instruções:
+
+* não são relevantes para todos os campos
+* é repetida implicitamente
+
+Separar reduz drasticamente custo/contexto.
+
+---
+
+# Melhor arquitetura para o seu caso
+
+## Arquitetura recomendada
+
+```text
+ETAPA 0 — limpeza
+ETAPA 1 — classificação artigo
+ETAPA 2 — extração factual
+ETAPA 3 — normalização
+ETAPA 4 — resumo
+ETAPA 5 — validação
+```
+
+---
+
+# Como eu dividiria seu v8
+
+## BLOCO 1 — CLASSIFICAÇÃO
+
+Muito pequeno.
+
+Saída:
+
+```json
+{
+  "eh_artigo": true
+}
+```
+
+---
+
+## BLOCO 2 — EXTRAÇÃO FACTUAL BRUTA
+
+Somente:
+
+* objetivo
+* metodologia
+* resultados
+* conclusão
+
+SEM:
+
+* resumo
+* keywords
+* normalização
+
+---
+
+## BLOCO 3 — ESPACIALIDADE
+
+Somente:
+
+* espacialidade_escala
+* espacialidade_recorte
+
+Esse bloco merece pipeline próprio porque é semanticamente difícil.
+
+---
+
+## BLOCO 4 — TEMPORALIDADE
+
+Separado.
+
+Muito mais confiável.
+
+---
+
+## BLOCO 5 — CONCEITOS/FENÔMENOS
+
+Separado.
+
+Pode até usar embedding + NER híbrido.
+
+---
+
+## BLOCO 6 — PALAVRAS-CHAVE
+
+Idealmente NÃO via LLM puro.
+
+Melhor:
+
+* KeyBERT
+* embeddings e5/bge
+* YAKE
+* reranker
+* cross-encoder
+
+LLM apenas refina.
+
+---
+
+## BLOCO 7 — RESUMO
+
+Gerado por último.
+
+Usando os campos estruturados como grounding.
+
+Exemplo:
+
+```text
+Gere resumo APENAS usando:
+- objetivo
+- metodologia
+- resultados
+- conclusão
+```
+
+Isso reduz muita alucinação.
+
+---
+
+# Melhor ainda: pipeline híbrido
+
+Seu caso parece perfeito para:
+
+## LLM + NLP clássico
+
+| Campo           | Melhor abordagem |
+| --------------- | ---------------- |
+| datas           | regex + parser   |
+| países/cidades  | NER              |
+| keywords        | embedding        |
+| escala espacial | classificador    |
+| resumo          | LLM              |
+| metodologia     | LLM              |
+| feminismo       | classificação    |
+
+---
+
+# O maior ganho do seu caso
+
+O principal ganho não é só qualidade.
+
+É:
+
+## estabilidade estatística
+
+Você está processando 40 mil artigos.
+
+Então importa:
+
+* repetibilidade
+* consistência
+* baixa variância
+
+Prompts menores tendem a:
+
+* oscilar menos
+* quebrar menos
+* generalizar melhor
+
+---
+
+# O problema clássico do “superprompt”
+
+O que geralmente acontece:
+
+```text
+Prompt v1 -> melhora
+v2 -> melhora
+v3 -> melhora
+v4 -> melhora
+...
+v8 -> saturação
+```
+
+Depois de certo ponto:
+
+* novas regras começam a conflitar
+* instruções competem
+* modelo ignora partes
+* emergem regressões
+
+Isso é muito comum em pipelines científicos.
+
+---
+
+# Arquitetura ideal para sua RTX 5090
+
+Com sua máquina, eu faria:
+
+```text
+Docling/GROBID
+    ↓
+Chunking inteligente
+    ↓
+Mini prompts especializados
+    ↓
+Validação automática
+    ↓
+Fusion final JSON
+```
+
+---
+
+# Melhor modelo para cada etapa
+
+Com sua configuração local:
+
+| Etapa             | Modelo    |
+| ----------------- | --------- |
+| Classificação     | 7B        |
+| Extração factual  | 14B       |
+| Resumo            | 27B       |
+| Keywords          | embedding |
+| Validação         | 7B        |
+| Spatial reasoning | 27B       |
+
+---
+
+# O que eu recomendo especificamente
+
+Para o seu `prompt_v8`:
+
+## NÃO dividir em 20 prompts
+
+Isso gera:
+
+* overhead
+* latência
+* pipeline complexo
+
+## Melhor:
+
+### 5 prompts especializados
+
+1. filtro/classificação
+2. extração factual
+3. espacialidade + temporalidade
+4. keywords/conceitos
+5. resumo + validação
+
+Esse provavelmente é o “sweet spot”.
+
+---
+
+# Outro ponto importante
+
+Seu prompt atual mistura:
+
+* instruções de inferência
+* regras de normalização
+* regras de formatação
+
+Muita coisa deveria sair do LLM e ir para Python.
+
+Exemplo:
+
+## NÃO deixar o LLM fazer:
+
+```text
+CAIXA ALTA
+SEM ACENTO
+SINGULAR
+SEM UNDERSCORE
+```
+
+Faça pós-processamento determinístico.
+
+Isso reduz MUITO o tamanho do prompt e melhora qualidade.
+
+---
+
+# Minha avaliação técnica
+
+Seu v8 está num nível muito avançado de prompt engineering para extração científica.
+
+Mas o próximo salto de qualidade provavelmente NÃO virá de:
+
+* adicionar mais regras
+
+e sim de:
+
+## modularização do pipeline
+
+e
+
+## mover normalização para código determinístico.
+
+Isso tende a gerar o maior ganho de:
+
+* precisão
+* estabilidade
+* velocidade
+* custo
+* manutenção.
+

@@ -1,0 +1,156 @@
+{
+  "versao": "vzs-1.1",
+  "data": "2026-05-30",
+  "descricao": "Especificação dos 5 prompts especializados do pipeline VZS. Baseado em recomendações de varios_zero_shot.txt: substituir 1 prompt monolítico por múltiplos prompts focados + normalização determinística em Python.",
+
+  "principios_de_projeto": {
+    "P1_especializacao": "Cada prompt cobre exatamente 1 tarefa cognitiva — sem competição de atenção entre campos.",
+    "P2_paralelismo": "Prompts A, B, C rodam em paralelo por artigo. Prompt D aguarda A+B+C para usar como grounding.",
+    "P3_normalizacao_deterministca": "Regras CAIXA ALTA, SEM ACENTO, SEM UNDERSCORE foram removidas dos prompts e movidas para normalizar_dados() em pipeline_vzs.py. Prompts menores → mais budget para o texto do artigo.",
+    "P4_grounding_resumo": "Prompt D recebe outputs estruturados de A+B+C antes do texto. Isso ancora o resumo nos dados extraídos e reduz alucinação.",
+    "P5_compatibilidade_v8": "Schema de saída idêntico ao V8. pos_processamento_v8.py pode ser reutilizado sem alteração."
+  },
+
+  "budget_texto_por_prompt": {
+    "_nota": "Valores com max_model_len=17408 (sincronizado com MAX_MODEL_LEN em vllm_serve_loop.sh).",
+    "vzs_prompt_a": {
+      "overhead_sistema_template": "596 tokens (medido)",
+      "output_reservado": "650 tokens",
+      "budget_texto": "15.962 tokens",
+      "cobertura": "P90 = 13.660 t → ~85-90% dos artigos sem truncamento"
+    },
+    "vzs_prompt_b": {
+      "overhead_sistema_template": "658 tokens (medido)",
+      "output_reservado": "125 tokens",
+      "budget_texto": "16.425 tokens",
+      "mecanismo_adicional": "guided_json via SCHEMA_ESPACIAL"
+    },
+    "vzs_prompt_c": {
+      "overhead_sistema_template": "572 tokens (medido)",
+      "output_reservado": "420 tokens",
+      "budget_texto": "16.216 tokens"
+    },
+    "vzs_prompt_d": {
+      "overhead_sistema_template": "508 tokens (medido)",
+      "grounding_reservado": "dinamico: len(tokenizer.encode(grounding))",
+      "output_reservado": "420 tokens",
+      "budget_texto": "~16.280 tokens"
+    }
+  },
+
+  "prompts": {
+    "filtro": {
+      "descricao": "Classifica se o texto é artigo científico. Idêntico ao V8.",
+      "campos_extraidos": ["eh_artigo_cientifico"],
+      "max_tokens_saida": 80,
+      "schema_saida": {"eh_artigo_cientifico": "boolean", "motivo": "string"}
+    },
+
+    "prompt_a_factual": {
+      "descricao": "Extração de campos factuais sobre o estudo: área, objetivo, metodologia, abordagem teórica, resultados e conclusão.",
+      "campos_extraidos": [
+        "area_estudo",
+        "objetivo",
+        "metodologia",
+        "abordagem_teorica",
+        "abordagem_teorica_feminista",
+        "resultados",
+        "conclusao"
+      ],
+      "max_tokens_saida": 650,
+      "regras_criticas": [
+        "objetivo = declarado pelos AUTORES DO PRÓPRIO ARTIGO (não da literatura citada)",
+        "metodologia = efetivamente USADA pelos autores (não citada)",
+        "abordagem_teorica = base adotada ao longo do artigo (não citações passageiras)",
+        "resultados = números LITERAIS do texto-fonte",
+        "texto truncado → usar INFORMACAO NAO DISPONIVEL NO TEXTO"
+      ],
+      "normalizacao_removida_dos_prompts": ["CAIXA ALTA", "SEM ACENTO", "SEM UNDERSCORE"]
+    },
+
+    "prompt_b_espacial": {
+      "descricao": "Extração do recorte espacial e temporal. Usa guided_json para decoding estruturado — elimina JSON inválido na origem.",
+      "campos_extraidos": [
+        "espacialidade_escala",
+        "espacialidade_recorte",
+        "temporalidade"
+      ],
+      "max_tokens_saida": 125,
+      "mecanismo_saida": "guided_json via SCHEMA_ESPACIAL (vLLM extra_body) — espacialidade_escala enforçada como enum",
+      "regras_criticas": [
+        "PRIORIZAR local do ESTUDO EMPÍRICO sobre contexto teórico discutido",
+        "escala = do estudo de caso, não do contexto amplo",
+        "temporalidade: se há QUALQUER data no texto → NÃO usar SEM RECORTE TEMPORAL ESPECIFICO",
+        "O primeiro caractere da resposta DEVE ser '{' e o último DEVE ser '}' — sem texto antes/depois"
+      ],
+      "vocabulario_controlado": {
+        "espacialidade_escala": ["LOCAL", "MUNICIPAL", "ESTADUAL", "REGIONAL", "NACIONAL", "MULTINACIONAL", "CONTINENTAL", "GLOBAL", "TEORICO"],
+        "temporalidade": ["ANO XXXX", "ANOS XXXX", "ANOS XXXX, XXXX E XXXX", "SECULO XX", "SECULOS XX E XX", "ANTROPOCENO", "HOLOCENO", "PLEISTOCENO", "QUATERNARIO", "ESTUDO TEORICO", "SEM RECORTE TEMPORAL ESPECIFICO"]
+      },
+      "parser_fallback": "_reparar_espacial() — estratégia 5c em _parsear_json(), ativa se guided_json falhar ou resposta for truncada"
+    },
+
+    "prompt_c_conceitos": {
+      "descricao": "Extração de fenômenos, conceitos teóricos, grupos sociais e palavras-chave.",
+      "campos_extraidos": [
+        "objeto_de_estudo_fenomenos",
+        "objeto_de_estudo_conceitos",
+        "objeto_de_estudo_grupos_sociais",
+        "palavras_chave_centrais"
+      ],
+      "max_tokens_saida": 420,
+      "regras_criticas": [
+        "APENAS termos explícitos no texto e centrais para o argumento",
+        "NÃO inferir conceitos esperáveis mas ausentes",
+        "grupos_sociais: demarcados por raça, gênero, classe, ocupação, faixa etária, etnia",
+        "NÃO incluir: instituições, agentes econômicos, genéricos (POPULAÇÃO, SOCIEDADE)",
+        "palavras_chave: 12-15 termos específicos; NÃO genéricos (SOCIEDADE, ESPAÇO, ESTADO)",
+        "SINGULAR para todos os termos de lista"
+      ]
+    },
+
+    "prompt_d_resumo": {
+      "descricao": "Geração do resumo textual. Recebe outputs estruturados de A+B+C como grounding principal.",
+      "campos_extraidos": ["resumo_textual"],
+      "max_tokens_saida": 420,
+      "entrada_adicional": "grounding formatado dos outputs de A+B+C",
+      "regras_criticas": [
+        "grounding = fonte primária; texto do artigo = verificação de coerência",
+        "160 a 210 palavras, parágrafo único",
+        "números no resumo IGUAIS aos do grounding e do texto-fonte",
+        "sem citações bibliográficas, sem fórmulas",
+        "responde: O QUE, ONDE, QUANDO, COMO, RESULTADOS"
+      ]
+    }
+  },
+
+  "normalizacao_deterministica": {
+    "descricao": "Regras de formatação removidas dos prompts e aplicadas por normalizar_dados() em pipeline_vzs.py após extração.",
+    "regras_aplicadas_em_python": [
+      "CAIXA ALTA: str.upper()",
+      "SEM ACENTO: unicodedata.normalize(NFKD) + filtra combining chars",
+      "SEM UNDERSCORE: str.replace('_', ' ')",
+      "Espaços duplos: re.sub(r'\\s+', ' ', v).strip()",
+      "Marcador de ausência preservado literalmente: 'INFORMACAO NAO DISPONIVEL NO TEXTO'"
+    ],
+    "regras_mantidas_nos_prompts": [
+      "SINGULAR (complexidade lexical em português — requer NLP especializado)",
+      "Restrições de vocabulário controlado (HUMANA/FISICA, LOCAL/MUNICIPAL, etc.)",
+      "Regras anti-alucinação (específicas de domínio)"
+    ]
+  },
+
+  "fluxo_por_artigo": {
+    "etapa_1": "FILTRO → eh_artigo_cientifico",
+    "etapa_2a_paralela": ["PROMPT_A (factual)", "PROMPT_B (espacial)", "PROMPT_C (conceitos)"],
+    "etapa_2b_sequencial": "PROMPT_D (resumo) — aguarda 2A, usa outputs como grounding",
+    "etapa_3": "merge A+B+C+D → normalizar_dados() → validar_saida() → salvar JSON"
+  },
+
+  "compatibilidade": {
+    "schema_saida": "Idêntico ao V8 — mesmos campos, mesma estrutura sintese_estruturada + palavras_chave_centrais + resumo_textual",
+    "pos_processamento": "pos_processamento_v8.py reaproveitado sem modificação",
+    "avaliacao": "avaliar_qualidade_v8.py reaproveitado sem modificação",
+    "campo_legado": "area_geografia (V7) não é gerado pelo VZS; pos_processamento aceita ambos"
+  }
+}

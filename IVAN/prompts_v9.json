@@ -1,0 +1,100 @@
+{
+  "versao": "v9-1.0",
+  "data": "2026-05-27",
+  "descricao": "Especificação dos 5 prompts especializados do pipeline V9. Mantém a arquitetura VZS (Vários Zero-Shot) mas introduz Nível 2 de Inferência (permitindo sinonímia e conceitos implícitos óbvios) e Critério de Centralidade para palavras-chave, visando aumentar a fidelidade semântica sem perder o rigor anti-alucinação.",
+
+  "principios_de_projeto": {
+    "P1_especializacao": "Cada prompt cobre exatamente 1 tarefa cognitiva — sem competição de atenção entre campos.",
+    "P2_paralelismo": "Prompts A, B, C rodam em paralelo por artigo. Prompt D aguarda A+B+C para usar como grounding.",
+    "P3_inferencia_nivel_2": "Permitida sinonímia e extração de conceitos implícitos óbvios (ex: texto fala de 'favelas', pode-se inferir 'SEGREGACAO ESPACIAL'). Fidelidade literal não é absoluta; a fidelidade semântica é prioritária.",
+    "P4_centralidade_vs_frequencia": "Termos-chave e conceitos devem ser selecionados por sua CENTRALIDADE para o argumento do artigo, não por sua frequência estatística.",
+    "P5_compatibilidade_max_model_len": "Projetado para rodar com max_model_len elevado (ex: 32768) para evitar truncamento e perda de contexto."
+  },
+
+  "prompts": {
+    "filtro": {
+      "descricao": "Classifica se o texto é artigo científico. Idêntico ao V8.",
+      "campos_extraidos": ["eh_artigo_cientifico"],
+      "max_tokens_saida": 80,
+      "schema_saida": {"eh_artigo_cientifico": "boolean", "motivo": "string"}
+    },
+
+    "prompt_a_factual": {
+      "descricao": "Extração de campos factuais sobre o estudo: área, objetivo, metodologia, abordagem teórica, resultados e conclusão.",
+      "campos_extraidos": [
+        "area_estudo",
+        "objetivo",
+        "metodologia",
+        "abordagem_teorica",
+        "abordagem_teorica_feminista",
+        "resultados",
+        "conclusao"
+      ],
+      "max_tokens_saida": 750,
+      "regras_criticas": [
+        "objetivo = declarado pelos AUTORES DO PRÓPRIO ARTIGO (não da literatura citada)",
+        "metodologia = efetivamente USADA pelos autores (não citada)",
+        "abordagem_teorica = base adotada ao longo do artigo (não citações passageiras)",
+        "resultados = conclusões ou dados encontrados pelo estudo",
+        "NÍVEL DE INFERÊNCIA 2: É permitido usar sinônimos e agrupar ideias semelhantes. A fidelidade semântica é mais importante que a cópia literal de trechos.",
+        "IDIOMA DE SAIDA: responda SEMPRE em portugues brasileiro, independente do idioma do texto."
+      ]
+    },
+
+    "prompt_b_espacial": {
+      "descricao": "Extração do recorte espacial e temporal. Prompt mais curto do pipeline — campos têm vocabulário controlado.",
+      "campos_extraidos": [
+        "espacialidade_escala",
+        "espacialidade_recorte",
+        "temporalidade"
+      ],
+      "max_tokens_saida": 220,
+      "regras_criticas": [
+        "PRIORIZAR local do ESTUDO EMPÍRICO sobre contexto teórico discutido",
+        "escala = do estudo de caso, não do contexto amplo",
+        "temporalidade: se há QUALQUER data no texto → NÃO usar SEM RECORTE TEMPORAL ESPECIFICO",
+        "IDIOMA DE SAIDA: responda SEMPRE em portugues brasileiro, independente do idioma do texto."
+      ],
+      "vocabulario_controlado": {
+        "espacialidade_escala": ["LOCAL", "MUNICIPAL", "ESTADUAL", "REGIONAL", "NACIONAL", "MULTINACIONAL", "CONTINENTAL", "GLOBAL", "TEORICO"],
+        "temporalidade": ["ANO XXXX", "ANOS XXXX", "ANOS XXXX, XXXX E XXXX", "SECULO XX", "SECULOS XX E XX", "ANTROPOCENO", "HOLOCENO", "PLEISTOCENO", "QUATERNARIO", "ESTUDO TEORICO", "SEM RECORTE TEMPORAL ESPECIFICO"]
+      }
+    },
+
+    "prompt_c_conceitos": {
+      "descricao": "Extração de fenômenos, conceitos teóricos, grupos sociais e palavras-chave.",
+      "campos_extraidos": [
+        "objeto_de_estudo_fenomenos",
+        "objeto_de_estudo_conceitos",
+        "objeto_de_estudo_grupos_sociais",
+        "palavras_chave_centrais"
+      ],
+      "max_tokens_saida": 750,
+      "regras_criticas": [
+        "NÍVEL DE INFERÊNCIA 2: É permitido extrair conceitos implícitos óbvios. Ex: se o texto estuda detalhadamente 'favelas', é correto inferir e incluir o conceito de 'SEGREGACAO ESPACIAL', mesmo que a palavra exata não apareça.",
+        "CRITÉRIO DE CENTRALIDADE: Selecione termos que definem o argumento principal do artigo.",
+        "NÃO USE FREQUÊNCIA COMO CRITÉRIO: Um termo pode aparecer 50x e ser secundário (ex: 'negociação' em um texto sobre 'Segregação Urbana'). Inclua conceitos fundamentais que estruturam o artigo, mesmo que apareçam poucas vezes.",
+        "grupos_sociais: demarcados por raça, gênero, classe, ocupação, faixa etária, etnia",
+        "NÃO incluir: instituições, agentes econômicos, genéricos (POPULAÇÃO, SOCIEDADE)",
+        "palavras_chave: 12-15 termos CENTRAIS para o artigo; NÃO genéricos",
+        "SINGULAR para todos os termos de lista",
+        "IDIOMA DE SAIDA: responda SEMPRE em portugues brasileiro, independente do idioma do texto."
+      ]
+    },
+
+    "prompt_d_resumo": {
+      "descricao": "Geração do resumo textual. Recebe outputs estruturados de A+B+C como grounding principal.",
+      "campos_extraidos": ["resumo_textual"],
+      "max_tokens_saida": 400,
+      "entrada_adicional": "grounding formatado dos outputs de A+B+C",
+      "regras_criticas": [
+        "grounding = fonte primária; texto do artigo = verificação de coerência",
+        "160 a 210 palavras, parágrafo único",
+        "NÍVEL DE INFERÊNCIA 2: O resumo deve capturar a essência semântica do artigo. Pode usar sinônimos e conectar ideias implícitas que reforcem a coerência do texto.",
+        "sem citações bibliográficas, sem fórmulas",
+        "responde: O QUE, ONDE, QUANDO, COMO, RESULTADOS",
+        "IDIOMA DE SAIDA: responda SEMPRE em portugues brasileiro, independente do idioma do texto."
+      ]
+    }
+  }
+}
