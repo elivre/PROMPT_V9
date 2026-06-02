@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-pipeline_vzs.py — Vários Zero-Shot (VZS)
+pipeline_vzs_v9.py — Vários Zero-Shot (VZS) · v9-1.0
 
-Pipeline multi-prompt especializado baseado em recomendações de varios_zero_shot.txt.
+Pipeline multi-prompt especializado. Prompts baseados em IVAN/prompts_v9.json.
 
 Arquitetura:
   1. PROMPT_FILTRO   — eh_artigo_cientifico (idêntico ao V8, pequeno e focado)
@@ -19,10 +19,10 @@ Fluxo por artigo:
   Etapa 2B: RESUMO usa outputs de 2A como grounding (reduz alucinação)
   Etapa 3: merge + normalização determinística (CAIXA ALTA, SEM ACENTO, SEM UNDERSCORE)
 
-Ganhos vs V8 monolítico:
-  - Budget de texto ~4× maior por prompt (prompts menores liberam contexto)
-  - Atenção do modelo focada em 1 tarefa por vez
-  - Normalização de formato fora do LLM → prompts mais curtos, menor variância
+Princípios v9 (IVAN/prompts_v9.json):
+  - Nível de Inferência 2: sinonímia e conceitos implícitos óbvios são permitidos
+  - Critério de Centralidade: palavras-chave por importância ao argumento, não frequência
+  - Grounding no resumo: D usa A+B+C como fonte primária; texto = verificação de coerência
 
 Schema de saída: compatível com V8 (mesmos campos, mesma estrutura JSON).
 Pós-processamento: pos_processamento_v8.py reaproveitado sem alteração.
@@ -58,8 +58,8 @@ from transformers import AutoTokenizer
 class Config:
     # Diretórios
     dir_entrada: str = "/home/nv/DATA_RGEO/dataset_amostra"
-    dir_saida_filtro: str = "/home/nv/DATA_RGEO/resumos_vzs_filtro"
-    dir_saida_final: str = "/home/nv/DATA_RGEO/resumos_vzs_final"
+    dir_saida_filtro: str = "/home/nv/DATA_RGEO/resumos_vzs_v9_filtro"
+    dir_saida_final: str = "/home/nv/DATA_RGEO/resumos_vzs_v9_final"
 
     # Modelo
     model_name: str = "/home/nv/DATA/Qwen/Qwen3-14B-FP8"
@@ -80,7 +80,7 @@ class Config:
     # Processamento
     batch_size: int = 1
     limpeza_cache_a_cada: int = 100
-    log_file: str = "pipeline_vzs.log"
+    log_file: str = "pipeline_vzs_v9.log"
     log_level: str = "INFO"
     health_check_timeout: int = 1800  # segundos p/ aguardar vLLM reiniciar (~21 min medidos)
 
@@ -100,18 +100,18 @@ class Config:
     extracao_temperature: float = 0.1
     extracao_top_p: float = 0.90
     extracao_repetition_penalty: float = 1.2
-    # Orçamentos de saída por prompt — calibrados para o conteúdo esperado
-    prompt_a_max_tokens: int = 800   # 7 campos factuais (aumentado de 600: truncamentos observados)
+    # Orçamentos de saída por prompt — calibrados para v9-1.0 (IVAN/prompts_v9.json)
+    prompt_a_max_tokens: int = 750   # 7 campos factuais
     prompt_b_max_tokens: int = 220   # 3 campos espacial/temporal (curtos)
-    prompt_c_max_tokens: int = 550   # 3 listas + 12-15 keywords
-    prompt_d_max_tokens: int = 360   # resumo: ~200 palavras ≈ 300 tokens + margem
+    prompt_c_max_tokens: int = 750   # 3 listas + 12-15 keywords (aumentado: inferência nível 2)
+    prompt_d_max_tokens: int = 400   # resumo: ~200 palavras ≈ 300 tokens + margem
 
 
 # ---------------------------------------------------------------------------
 # Loader de configuração externa
 # ---------------------------------------------------------------------------
 
-CONFIG_FILE = Path(__file__).parent / "pipeline_vzs.config"
+CONFIG_FILE = Path(__file__).parent / "pipeline_vzs_v9.config"
 
 
 def carregar_config(path: Path = CONFIG_FILE) -> Config:
@@ -170,7 +170,7 @@ def carregar_config(path: Path = CONFIG_FILE) -> Config:
 # ---------------------------------------------------------------------------
 
 def setup_logging(config: Config) -> logging.Logger:
-    logger = logging.getLogger("pipeline_vzs")
+    logger = logging.getLogger("pipeline_vzs_v9")
     logger.setLevel(getattr(logging, config.log_level))
     fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
     Path(config.log_file).parent.mkdir(parents=True, exist_ok=True)
@@ -308,7 +308,11 @@ def truncar_para_prompt(
     tokens = tokenizer.encode(texto)
     if len(tokens) <= budget:
         return texto
-    return tokenizer.decode(tokens[:budget])
+    # Estratégia 60/40: preserva introdução/metodologia (início) e resultados/conclusão (fim).
+    # Sacrifica a argumentação intermediária, que é menos crítica para a extração.
+    n_inicio = int(budget * 0.6)
+    n_fim = budget - n_inicio
+    return tokenizer.decode(tokens[:n_inicio] + tokens[-n_fim:])
 
 
 # ---------------------------------------------------------------------------
@@ -345,11 +349,11 @@ SYSTEM_FACTUAL = (
     "Voce e um pesquisador especialista em Geografia. Extraia campos factuais especificos "
     "de um artigo cientifico.\n\n"
     "IDIOMA DE SAIDA: responda SEMPRE em portugues brasileiro, independente do idioma do texto.\n\n"
+    "NIVEL DE INFERENCIA 2: E permitido usar sinonimos e agrupar ideias semelhantes. "
+    "A fidelidade semantica e mais importante que a copia literal de trechos.\n\n"
     "ATENCAO — O TEXTO PODE ESTAR TRUNCADO: se iniciar ou terminar abruptamente, "
     "NAO complete por inferencia. Use 'INFORMACAO NAO DISPONIVEL NO TEXTO' quando nao "
     "encontrar o dado no texto.\n\n"
-    "FIDELIDADE NUMERICA: numeros, datas e percentuais devem ser TRANSCRITOS LITERALMENTE "
-    "do texto. Nunca aproxime nem invente.\n\n"
     "Retorne APENAS um objeto JSON valido. Sem texto adicional fora do JSON."
 )
 
@@ -366,7 +370,7 @@ Retorne JSON com exatamente estes campos:
   "metodologia": "metodologia EFETIVAMENTE USADA pelos autores neste artigo — NAO a da literatura citada. Distinga: ESTUDO EMPIRICO qualitativo/quantitativo/misto vs REVISAO BIBLIOGRAFICA vs combinacao. NAO classifique como revisao bibliografica so por citar referencias",
   "abordagem_teorica": "base teorica ADOTADA AO LONGO DO ARTIGO. Autores citados so uma vez na introducao NAO sao base teorica",
   "abordagem_teorica_feminista": "SIM se o artigo cita explicitamente teoria feminista, geografia feminista ou estudos de genero como BASE TEORICA; NAO caso contrario",
-  "resultados": "principais resultados DO ESTUDO EXTRAIDOS DO TEXTO. Numeros e percentuais LITERAIS do texto-fonte",
+  "resultados": "principais resultados e conclusoes DO ESTUDO conforme o texto. Dados numericos quando disponiveis.",
   "conclusao": "conclusao principal DO ESTUDO conforme declarada pelos autores"
 }}
 """
@@ -386,10 +390,7 @@ SYSTEM_ESPACIAL = (
     "(nao GLOBAL); artigo discute 'America do Sul' mas estuda distritos chilenos → LOCAL.\n\n"
     "ATENCAO — O TEXTO PODE ESTAR TRUNCADO. Use 'INFORMACAO NAO DISPONIVEL NO TEXTO' "
     "quando o dado nao estiver no texto.\n\n"
-    "FORMATO DE SAIDA OBRIGATORIO: retorne SOMENTE um objeto JSON valido. "
-    "Sem texto antes do JSON. Sem texto depois do JSON. Sem explicacoes. "
-    "Sem introducao. Sem markdown. Sem blocos de codigo. "
-    "O primeiro caractere da sua resposta DEVE ser '{' e o ultimo DEVE ser '}'."
+    "Retorne APENAS um objeto JSON valido. Sem texto adicional fora do JSON."
 )
 
 TEMPLATE_ESPACIAL = """\
@@ -417,8 +418,13 @@ SYSTEM_CONCEITOS = (
     "Voce e um especialista em indexacao semantica de artigos geograficos. "
     "Identifique fenomenos, conceitos teoricos, grupos sociais e palavras-chave de um artigo.\n\n"
     "IDIOMA DE SAIDA: responda SEMPRE em portugues brasileiro, independente do idioma do texto.\n\n"
-    "REGRA CRITICA: inclua APENAS termos que aparecem EXPLICITAMENTE no texto e sao "
-    "CENTRAIS para o argumento. NAO infira conceitos esperaveis mas ausentes.\n\n"
+    "NIVEL DE INFERENCIA 2: E permitido extrair conceitos implicitos obvios. "
+    "Ex: se o texto estuda detalhadamente 'favelas', e correto inferir e incluir o conceito "
+    "de 'SEGREGACAO ESPACIAL', mesmo que a palavra exata nao apareca.\n\n"
+    "CRITERIO DE CENTRALIDADE: selecione termos que definem o argumento principal do artigo.\n\n"
+    "NAO USE FREQUENCIA COMO CRITERIO: um termo pode aparecer 50x e ser secundario "
+    "(ex: 'negociacao' em um texto sobre 'Segregacao Urbana'). Inclua conceitos fundamentais "
+    "que estruturam o artigo, mesmo que aparecam poucas vezes.\n\n"
     "Use o SINGULAR para todos os termos de lista (MULHER nao MULHERES; "
     "POLITICA PUBLICA nao POLITICAS PUBLICAS).\n\n"
     "Retorne APENAS um objeto JSON valido."
@@ -435,7 +441,7 @@ Retorne JSON com exatamente estes campos:
   "objeto_de_estudo_fenomenos": ["lista de FENOMENOS GEOGRAFICOS estudados: processos, dinamicas, transformacoes. Ex: URBANIZACAO, MIGRACAO, DESIGUALDADE SOCIAL. Inclua apenas os efetivamente abordados no texto."],
   "objeto_de_estudo_conceitos": ["lista de CONCEITOS TEORICOS centrais do artigo. NAO incluir: termos descritivos que nao sao conceitos (ex: AREA DE INFLUENCIA); nome da revista; substancias quimicas; conceitos esperaveis mas ausentes do texto. Ex: TERRITORIO, LUGAR, PAISAGEM"],
   "objeto_de_estudo_grupos_sociais": ["lista de GRUPOS SOCIAIS objeto do estudo — demarcados por raca, genero, classe, ocupacao, faixa etaria, etnia, condicao social. Ex: MULHER, QUILOMBOLA, INDIGENA, TRABALHADOR RURAL. NAO incluir: instituicoes (ESTADO, IBGE), agentes economicos (EMPRESA), genericos (POPULACAO, SOCIEDADE). Se nenhum grupo social: ['NAO SE APLICA']"],
-  "palavras_chave_centrais": ["ENTRE 12 E 15 termos especificos do nucleo tematico deste artigo. Cada termo deve: (1) aparecer no texto, (2) ser especifico deste artigo — nao genericos (evite: SOCIEDADE, ESPACO, ESTADO, ANALISE, ESTUDO), (3) ser util como chave de busca. SIM incluir: conceitos centrais, locais do estudo, autores-base, fenomenos especificos, grupos sociais estudados. Maximo 15 termos."]
+  "palavras_chave_centrais": ["ENTRE 12 E 15 termos CENTRAIS para o argumento do artigo. CRITERIO: centralidade ao argumento, NAO frequencia. Um termo pode aparecer pouco e ser central; outro pode aparecer muito e ser secundario. Cada termo deve ser especifico deste artigo — nao genericos (evite: SOCIEDADE, ESPACO, ESTADO, ANALISE, ESTUDO). SIM incluir: conceitos nucleares, locais do estudo, autores-base, fenomenos especificos, grupos sociais estudados. Maximo 15 termos."]
 }}
 """
 
@@ -448,9 +454,10 @@ SYSTEM_RESUMO = (
     "Com base em informacoes estruturadas extraidas de um artigo, escreva um resumo fiel.\n\n"
     "IDIOMA DE SAIDA: escreva o resumo SEMPRE em portugues brasileiro, independente do idioma do texto.\n\n"
     "USE as informacoes estruturadas como base primaria. Consulte o texto-fonte para "
-    "verificar coerencia de numeros e recortes.\n\n"
-    "REGRAS DE COERENCIA: numeros no resumo devem bater com os numeros nas informacoes "
-    "estruturadas e no texto; recorte espacial deve coincidir com espacialidade_recorte; "
+    "verificar coerencia e capturar detalhes complementares.\n\n"
+    "NIVEL DE INFERENCIA 2: o resumo deve capturar a essencia semantica do artigo. "
+    "Pode usar sinonimos e conectar ideias implicitas que reforcem a coerencia do texto.\n\n"
+    "COERENCIA ESPACIAL E TEMPORAL: recorte espacial deve coincidir com espacialidade_recorte; "
     "recorte temporal deve coincidir com temporalidade.\n\n"
     "Retorne APENAS um objeto JSON valido com o campo 'resumo_textual'."
 )
@@ -654,7 +661,7 @@ async def extrair_via_api(
 ) -> str:
     merged_body = {"chat_template_kwargs": {"enable_thinking": False}}
     merged_body.update(extra_body or {})
-    logger = logging.getLogger("pipeline_vzs")
+    logger = logging.getLogger("pipeline_vzs_v9")
 
     last_exc: Exception = RuntimeError("sem tentativas")
     for attempt in range(max_retries):
@@ -1220,7 +1227,7 @@ async def _extrair_um_artigo(
 
     dados_norm["_meta"] = {
         "arquivo_origem": str(arq),
-        "versao_pipeline": "vzs-1.0",
+        "versao_pipeline": "v9-1.0",
         "validacao_ok": vr.valido,
         "erros_validacao": vr.erros,
         "erros_prompts": erros_prompts,
@@ -1348,7 +1355,7 @@ def _salvar_json_erro(path: Path, arquivo_origem: str, tipo_erro: str, detalhe: 
             "detalhe": detalhe[:300],
             "arquivo_origem": arquivo_origem,
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            "versao_pipeline": "vzs-1.0",
+            "versao_pipeline": "v9-1.0",
         }
     }
     with open(path, "w", encoding="utf-8") as f:
@@ -1409,12 +1416,12 @@ def gerar_relatorio(
     logger: logging.Logger,
 ) -> None:
     relatorio = {
-        "versao": "vzs-1.0",
+        "versao": "v9-1.0",
         "tempo_total_segundos": round(tempo_total, 2),
         "filtro": stats_filtro,
         "extracao": stats_extracao,
     }
-    path = Path(config.dir_saida_final) / "relatorio_final_vzs.json"
+    path = Path(config.dir_saida_final) / "relatorio_final_vzs_v9.json"
     with open(path, "w", encoding="utf-8") as f:
         json.dump(relatorio, f, ensure_ascii=False, indent=2)
 

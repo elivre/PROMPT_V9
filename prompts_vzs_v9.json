@@ -6,13 +6,13 @@
   "principios_de_projeto": {
     "P1_especializacao": "Cada prompt cobre exatamente 1 tarefa cognitiva — sem competição de atenção entre campos.",
     "P2_paralelismo": "Prompts A, B, C rodam em paralelo por artigo. Prompt D aguarda A+B+C para usar como grounding.",
-    "P3_normalizacao_deterministca": "Regras CAIXA ALTA, SEM ACENTO, SEM UNDERSCORE foram removidas dos prompts e movidas para normalizar_dados() em pipeline_vzs.py. Prompts menores → mais budget para o texto do artigo.",
+    "P3_normalizacao_deterministca": "Regras CAIXA ALTA, SEM ACENTO, SEM UNDERSCORE foram removidas dos prompts e movidas para normalizar_dados() em pipeline_vzs_v9.py. Prompts menores → mais budget para o texto do artigo.",
     "P4_grounding_resumo": "Prompt D recebe outputs estruturados de A+B+C antes do texto. Isso ancora o resumo nos dados extraídos e reduz alucinação.",
     "P5_compatibilidade_v8": "Schema de saída idêntico ao V8. pos_processamento_v8.py pode ser reutilizado sem alteração."
   },
 
   "budget_texto_por_prompt": {
-    "_nota": "Valores com max_model_len=17408 (sincronizado com MAX_MODEL_LEN em vllm_serve_loop.sh).",
+    "_nota": "Valores com max_model_len=17408 (sincronizado com MAX_MODEL_LEN em vllm_serve_loop_14b.sh).",
     "vzs_prompt_a": {
       "overhead_sistema_template": "596 tokens (medido)",
       "output_reservado": "650 tokens",
@@ -125,7 +125,7 @@
   },
 
   "normalizacao_deterministica": {
-    "descricao": "Regras de formatação removidas dos prompts e aplicadas por normalizar_dados() em pipeline_vzs.py após extração.",
+    "descricao": "Regras de formatação removidas dos prompts e aplicadas por normalizar_dados() em pipeline_vzs_v9.py após extração.",
     "regras_aplicadas_em_python": [
       "CAIXA ALTA: str.upper()",
       "SEM ACENTO: unicodedata.normalize(NFKD) + filtra combining chars",
