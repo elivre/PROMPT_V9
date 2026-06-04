@@ -57,9 +57,9 @@ from transformers import AutoTokenizer
 @dataclass
 class Config:
     # Diretórios
-    dir_entrada: str = "/home/nv/DATA_RGEO/dataset_amostra"
-    dir_saida_filtro: str = "/home/nv/DATA_RGEO/resumos_vzs_v9_filtro"
-    dir_saida_final: str = "/home/nv/DATA_RGEO/resumos_vzs_v9_final"
+    dir_entrada: str = "/home/nv/DATA_RGEO/dataset_download"
+    dir_saida_filtro: str = "/home/nv/DATA_RGEO/resumos_vzs_v9_total_filtro"
+    dir_saida_final: str = "/home/nv/DATA_RGEO/resumos_vzs_v9_total_final"
 
     # Modelo
     model_name: str = "/home/nv/DATA/Qwen/Qwen3-14B-FP8"
@@ -80,7 +80,7 @@ class Config:
     # Processamento
     batch_size: int = 1
     limpeza_cache_a_cada: int = 100
-    log_file: str = "pipeline_vzs_v9.log"
+    log_file: str = "pipeline_vzs_v9_total.log"
     log_level: str = "INFO"
     health_check_timeout: int = 1800  # segundos p/ aguardar vLLM reiniciar (~21 min medidos)
 
@@ -111,7 +111,7 @@ class Config:
 # Loader de configuração externa
 # ---------------------------------------------------------------------------
 
-CONFIG_FILE = Path(__file__).parent / "pipeline_vzs_v9.config"
+CONFIG_FILE = Path(__file__).parent / "pipeline_vzs_v9_total.config"
 
 
 def carregar_config(path: Path = CONFIG_FILE) -> Config:
@@ -305,11 +305,20 @@ def truncar_para_prompt(
     budget = max_model_len - max_tokens_saida - _overhead_cache[key] - reserva_extra - 200
     if budget <= 0:
         return ""
+    # Pré-truncação por caracteres (60/40) antes de chamar tokenizer.encode().
+    # Evita segfault do tokenizador Rust em textos com centenas de milhares de tokens
+    # (ex: volumes inteiros de revistas do Chile com >300.000 tokens / 1,3 MB).
+    # Fator conservador de 5 chars/token garante que o budget de tokens não é excedido.
+    MAX_CHARS = budget * 5
+    if len(texto) > MAX_CHARS:
+        n_chars_inicio = int(MAX_CHARS * 0.6)
+        n_chars_fim    = MAX_CHARS - n_chars_inicio
+        texto = texto[:n_chars_inicio] + texto[-n_chars_fim:]
     tokens = tokenizer.encode(texto)
     if len(tokens) <= budget:
         return texto
-    # Estratégia 60/40: preserva introdução/metodologia (início) e resultados/conclusão (fim).
-    # Sacrifica a argumentação intermediária, que é menos crítica para a extração.
+    # Estratégia 60/40 no nível de tokens: preserva introdução/metodologia (início)
+    # e resultados/conclusão (fim), sacrificando a argumentação intermediária.
     n_inicio = int(budget * 0.6)
     n_fim = budget - n_inicio
     return tokenizer.decode(tokens[:n_inicio] + tokens[-n_fim:])
@@ -851,10 +860,15 @@ def _reparar_factual_truncado(texto: str) -> Optional[dict]:
 def _reparar_espacial(texto: str) -> Optional[dict]:
     """Extrai os 3 campos do PROMPT_B de uma resposta com texto extra ou JSON truncado.
 
-    Cobre dois casos que o guided_json não alcança:
+    Cobre três casos que o guided_json não alcança:
     - Texto introdutório antes do {  (ex: "Com base no texto: {...}")
     - Resposta truncada por max_tokens sem } de fechamento
-    Só retorna resultado se os 3 campos obrigatórios foram encontrados.
+    - Modelo abandona o JSON no meio de um campo string (gera linguagem natural
+      dentro do valor de espacialidade_recorte ou temporalidade)
+
+    Recuperação parcial: se espacialidade_escala for encontrada (campo enum,
+    sempre válido pelo guided_json), retorna os campos disponíveis e preenche
+    os ausentes com MARCADOR_AUSENCIA em vez de descartar tudo.
     """
     resultado = {}
     for campo in _CAMPOS_ESPACIAL:
@@ -864,7 +878,27 @@ def _reparar_espacial(texto: str) -> Optional[dict]:
                 resultado[campo] = json.loads(f'"{m.group(1)}"')
             except (json.JSONDecodeError, ValueError):
                 resultado[campo] = m.group(1)
-    return resultado if len(resultado) == len(_CAMPOS_ESPACIAL) else None
+    if len(resultado) == len(_CAMPOS_ESPACIAL):
+        return resultado
+    # Recuperação parcial: ao menos espacialidade_escala foi extraída com sucesso.
+    # Os campos livres (recorte, temporalidade) podem ter sido corrompidos por
+    # linguagem natural gerada dentro do valor da string.
+    if "espacialidade_escala" in resultado:
+        # Detecta linguagem natural corrompendo o valor de espacialidade_recorte.
+        # Descrições geográficas legítimas são hierarquias curtas sem prosa.
+        # Indicadores de prosa: palavras funcionais do português/espanhol que
+        # nunca aparecem em nomes de lugares ou hierarquias geográficas.
+        recorte = resultado.get("espacialidade_recorte", "")
+        _PROSA = re.compile(
+            r'\b(Nos|No\s|Em\s|há\s|que\s|sendo|uma\s|para\s|são|foi|pelo|pela|este|esta|sobre)\b'
+            r'|\.\s+[A-Z]'  # período seguido de letra maiúscula (nova frase)
+        )
+        if len(recorte) > 200 or _PROSA.search(recorte):
+            resultado["espacialidade_recorte"] = MARCADOR_AUSENCIA
+        for campo in _CAMPOS_ESPACIAL:
+            resultado.setdefault(campo, MARCADOR_AUSENCIA)
+        return resultado
+    return None
 
 
 def _reparar_resumo_textual(texto: str) -> Optional[dict]:
